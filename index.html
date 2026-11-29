@@ -1,0 +1,704 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Live Translator</title>
+<style>
+  :root {
+    --bg: #f5f4f0; --panel: #ffffff; --ink: #1c1b19; --muted: #77736b;
+    --line: #e2dfd8; --accent: #1f6f5c; --accent-ink: #ffffff; --live: #c2410c;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #161614; --panel: #201f1d; --ink: #f0eee9; --muted: #9a958b;
+      --line: #34322e; --accent: #4fb89d; --accent-ink: #10231e; --live: #fb923c;
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    margin: 0; background: var(--bg); color: var(--ink);
+    font: 16px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    display: flex; flex-direction: column;
+  }
+  header {
+    display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+    padding: 14px 20px; border-bottom: 1px solid var(--line);
+  }
+  h1 { font-size: 17px; margin: 0; font-weight: 650; }
+  .dir { color: var(--muted); font-size: 14px; }
+  .spacer { flex: 1; }
+  button, label.toggle {
+    font: inherit; font-size: 14px; border: 1px solid var(--line); background: var(--panel);
+    color: var(--ink); padding: 8px 14px; border-radius: 8px; cursor: pointer;
+  }
+  button:hover { border-color: var(--muted); }
+  button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  #mic { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 600; min-width: 150px; }
+  #mic.on { background: var(--live); border-color: var(--live); color: #fff; }
+  label.toggle { display: inline-flex; align-items: center; gap: 6px; }
+  main { flex: 1; display: grid; grid-template-columns: 1fr 1fr; gap: 16px; padding: 16px 20px; min-height: 0; }
+  @media (max-width: 720px) { main { grid-template-columns: 1fr; grid-template-rows: 1fr 1fr; } }
+  section {
+    background: var(--panel); border: 1px solid var(--line); border-radius: 12px;
+    display: flex; flex-direction: column; min-height: 0;
+  }
+  section h2 {
+    margin: 0; padding: 10px 16px; font-size: 12px; letter-spacing: .08em; text-transform: uppercase;
+    color: var(--muted); border-bottom: 1px solid var(--line); font-weight: 600;
+  }
+  .scroll { flex: 1; overflow-y: auto; padding: 14px 16px; }
+  .scroll p { margin: 0 0 10px; }
+  #en p { font-size: 22px; line-height: 1.35; }
+  #id p { font-size: 18px; color: var(--muted); }
+  p.interim { color: var(--live) !important; }
+  p.empty { color: var(--muted); font-size: 15px !important; }
+  #status { padding: 8px 20px 14px; font-size: 13px; color: var(--muted); min-height: 36px; }
+  #status.err { color: var(--live); }
+  #phoneCount:not(:empty) { background: var(--accent); color: var(--accent-ink); border-radius: 99px; padding: 0 7px; margin-left: 4px; font-size: 12px; }
+  #phonePanel {
+    display: none; position: fixed; top: 64px; right: 20px; z-index: 5; width: 300px; max-width: calc(100vw - 32px);
+    background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 16px;
+    box-shadow: 0 10px 30px rgba(0,0,0,.15); font-size: 14px;
+  }
+  #phonePanel.open { display: block; }
+  #phonePanel h3 { margin: 0 0 8px; font-size: 15px; }
+  #phonePanel ol { margin: 8px 0 0; padding-left: 18px; color: var(--muted); }
+  #phonePanel li { margin-bottom: 4px; }
+  #qr { background: #fff; border-radius: 8px; padding: 10px; width: max-content; margin: 10px auto; }
+  #qr img, #qr svg { display: block; width: 180px; height: 180px; }
+  #phoneUrl { font: 600 15px ui-monospace, Menlo, monospace; word-break: break-all; text-align: center; user-select: all; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Live Translator</h1>
+  <span class="dir" id="dirLabel">Indonesia → English</span>
+  <span class="spacer"></span>
+  <button id="swap" title="Tukar arah bahasa">⇄ Tukar</button>
+  <label class="toggle" id="fastWrap"><input type="checkbox" id="fast"> Mode cepat (on-device)</label>
+  <label class="toggle"><input type="checkbox" id="speak" checked> Suara terjemahan</label>
+  <label class="toggle" title="Terjemahan dibacakan sambil orangnya masih bicara, tanpa menunggu kalimat selesai. Pakai headphone."><input type="checkbox" id="direct" checked> Suara langsung</label>
+  <label class="toggle" title="Centang kalau pakai headphone: mikrofon tetap mendengarkan saat terjemahan dibacakan"><input type="checkbox" id="head"> Pakai headphone</label>
+  <button id="phoneBtn" title="Tampilkan terjemahan di HP">📱 Lihat di HP <span id="phoneCount"></span></button>
+  <button id="copy">Salin</button>
+  <button id="clear">Hapus</button>
+  <button id="mic">● Mulai bicara</button>
+</header>
+
+<main>
+  <section>
+    <h2 id="srcTitle">Bahasa Indonesia (yang kamu ucapkan)</h2>
+    <div class="scroll" id="id"><p class="empty">Tekan “Mulai bicara”, izinkan mikrofon, lalu bicara.</p></div>
+  </section>
+  <section>
+    <h2 id="dstTitle">English (terjemahan)</h2>
+    <div class="scroll" id="en"><p class="empty">Terjemahan muncul di sini saat kamu bicara.</p></div>
+  </section>
+</main>
+<div id="status"></div>
+
+<div id="phonePanel" role="dialog" aria-label="Lihat di HP">
+  <h3>Lihat terjemahan di HP</h3>
+  <div id="phoneBody">Memeriksa…</div>
+</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
+
+<script>
+const $ = id => document.getElementById(id);
+const srcBox = $('id'), dstBox = $('en'), statusEl = $('status'), micBtn = $('mic');
+
+const LANGS = {
+  id: { code: 'id-ID', name: 'Bahasa Indonesia', short: 'Indonesia' },
+  en: { code: 'en-US', name: 'English', short: 'English' },
+};
+let src = 'id', dst = 'en';
+let listening = false, rec = null;
+let interimSrc = null, interimDst = null;   // <p> elements for the phrase in progress
+let interimSeq = 0, inflight = false, pendingText = null;
+const cache = new Map();
+
+function setStatus(msg, isErr = false) {
+  statusEl.textContent = msg;
+  statusEl.classList.toggle('err', isErr);
+}
+
+// ---------- on-device translation (Chrome built-in Translator API) ----------
+const fastBox = $('fast');
+const hasLocal = 'Translator' in self;
+const localTr = new Map();                    // 'id>en' -> Translator
+
+function saveFast() { try { localStorage.setItem('fast', fastBox.checked ? '1' : ''); } catch (_) {} }
+
+async function ensureLocal() {
+  if (!fastBox.checked) return;
+  const key = src + '>' + dst;
+  if (localTr.has(key)) return;
+  const pair = { sourceLanguage: src, targetLanguage: dst };
+  try {
+    // Some browsers expose the API but never answer; don't leave the toggle hanging.
+    const avail = await Promise.race([
+      Translator.availability(pair),
+      new Promise((_, rej) => setTimeout(() => rej(new Error('browser ini tidak merespons')), 5000)),
+    ]);
+    if (avail === 'unavailable') throw new Error('pasangan bahasa ini tidak didukung');
+    if (avail !== 'available') setStatus('Mengunduh model bahasa on-device (sekali saja)…');
+    const opts = {
+      ...pair,
+      monitor(m) {
+        m.addEventListener('downloadprogress', e =>
+          setStatus('Mengunduh model bahasa on-device… ' + Math.round(e.loaded * 100) + '%'));
+      },
+    };
+    let tr;
+    try {
+      tr = await Translator.create(opts);
+    } catch (first) {
+      // The first create can give up while Chrome is still downloading the model.
+      // Wait for the download to land, then create again (no click needed once it is there).
+      let ready = false;
+      for (let i = 0; i < 60 && !ready && fastBox.checked; i++) {
+        await new Promise(r => setTimeout(r, 1000));
+        ready = (await Translator.availability(pair)) === 'available';
+      }
+      if (!ready) throw new Error('model belum selesai diunduh, coba centang lagi sebentar lagi');
+      tr = await Translator.create(opts);
+    }
+    localTr.set(key, tr);
+    setStatus('Mode cepat aktif: terjemahan diproses di komputer ini.');
+  } catch (e) {
+    fastBox.checked = false;
+    saveFast();
+    setStatus('Mode cepat tidak bisa diaktifkan (' + e.message + '). Tetap memakai terjemahan online.', true);
+  }
+}
+
+if (!hasLocal) {
+  fastBox.disabled = true;
+  $('fastWrap').title = 'Butuh Google Chrome versi 138 ke atas di komputer';
+  $('fastWrap').style.opacity = .5;
+} else {
+  fastBox.onchange = () => {
+    saveFast();
+    if (fastBox.checked) ensureLocal(); else setStatus('Mode cepat mati: memakai terjemahan online.');
+  };
+  // Restore the saved choice only when the model is already downloaded (a download needs a click).
+  let saved = '';
+  try { saved = localStorage.getItem('fast'); } catch (_) {}
+  if (saved) {
+    Translator.availability({ sourceLanguage: src, targetLanguage: dst }).then(a => {
+      if (a === 'available') { fastBox.checked = true; ensureLocal(); }
+    }).catch(() => {});
+  }
+}
+
+// ---------- translation ----------
+// preferOnline: finished sentences go to the online service (more accurate);
+// the on-device model is kept for the live preview while you are still speaking.
+// Nothing below may wait forever: a hung request would freeze the live preview.
+const withTimeout = (p, ms) => Promise.race([p,
+  new Promise((_, rej) => setTimeout(() => rej(new Error('waktu habis')), ms))]);
+async function fetchJson(url, ms) {
+  const c = new AbortController();
+  const t = setTimeout(() => c.abort(), ms);
+  try {
+    const r = await fetch(url, { signal: c.signal });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    return await r.json();
+  } finally { clearTimeout(t); }
+}
+
+async function translate(text, from = src, to = dst, preferOnline = false) {
+  text = text.trim();
+  if (!text) return '';
+  const local = fastBox.checked && localTr.get(from + '>' + to);
+  if (local && !preferOnline) {
+    try { return await withTimeout(local.translate(text), 3000); } catch (_) { /* fall back to online */ }
+  }
+  const key = from + '>' + to + '>' + text;
+  if (cache.has(key)) return cache.get(key);
+  const q = encodeURIComponent(text);
+  let out;
+  try {
+    const j = await fetchJson('https://translate.googleapis.com/translate_a/single?client=gtx&dt=t&sl=' +
+      from + '&tl=' + to + '&q=' + q, 4000);
+    out = j[0].map(seg => seg[0]).join('');
+  } catch (e) {
+    if (local) {                               // no internet: the on-device model still works
+      try { return await withTimeout(local.translate(text), 3000); } catch (_) {}
+    }
+    try {                                      // fallback service
+      const j = await fetchJson('https://api.mymemory.translated.net/get?langpair=' + from + '|' + to + '&q=' + q, 5000);
+      out = j.responseData.translatedText;
+    } catch (_) { throw new Error('layanan terjemahan tidak merespons'); }
+  }
+  cache.set(key, out);
+  return out;
+}
+
+// ---------- rendering ----------
+function clearEmpty() {
+  document.querySelectorAll('p.empty').forEach(p => p.remove());
+}
+function addLine(box, text, interim) {
+  const p = document.createElement('p');
+  p.textContent = text;
+  if (interim) p.className = 'interim';
+  box.appendChild(p);
+  box.scrollTop = box.scrollHeight;
+  return p;
+}
+
+function showInterim(text) {
+  clearEmpty();
+  if (!interimSrc) interimSrc = addLine(srcBox, '', true);
+  interimSrc.textContent = text;
+  srcBox.scrollTop = srcBox.scrollHeight;
+  pushInterim();
+  pendingText = text;
+  pump();
+}
+
+// Translate the newest interim text right away; while a request is in flight,
+// only the latest text is kept, so we never wait for a pause in speech.
+async function pump() {
+  if (inflight || pendingText === null) return;
+  const text = pendingText;
+  pendingText = null;
+  inflight = true;
+  const seq = interimSeq;
+  try {
+    const t = await translate(text);
+    if (seq === interimSeq) {                 // not superseded by a final
+      if (!interimDst) interimDst = addLine(dstBox, '', true);
+      interimDst.textContent = t;
+      dstBox.scrollTop = dstBox.scrollHeight;
+      pushInterim();
+      streamSpeak(t);
+    }
+  } catch (e) { /* interim failures are silent; the final will report */ }
+  inflight = false;
+  pump();
+}
+
+async function commitFinal(text) {
+  clearEmpty();
+  pendingText = null;
+  interimSeq++;                                // invalidate pending interim translations
+  const sp = interimSrc || addLine(srcBox, '', false);
+  const dp = interimDst || addLine(dstBox, '…', true);
+  interimSrc = interimDst = null;
+  sp.textContent = text; sp.className = '';
+  const already = spoken;                      // words of this sentence already said aloud
+  spoken = []; prevHyp = [];
+  // Direct mode runs even with the laptop voice off, so a phone can still speak it.
+  const direct = directBox.checked;
+  // Finish the spoken sentence with the same engine that produced the live words.
+  if (direct) translate(text).then(t => speakRest(t, already)).catch(() => {});
+  try {
+    const t = await translate(text, src, dst, true);
+    dp.textContent = t; dp.className = '';
+    dstBox.scrollTop = dstBox.scrollHeight;
+    if (!direct) speak(t);
+  } catch (e) {
+    dp.textContent = '(gagal menerjemahkan)';
+    setStatus('Terjemahan gagal: ' + e.message + '. Cek koneksi internet.', true);
+  }
+  push({ t: 'final', src: text, dst: dp.textContent });
+  if (interimSrc) pushInterim(); else push({ t: 'done' });
+}
+
+// ---------- phone viewer ----------
+// Phones watch through a direct peer-to-peer link (WebRTC via PeerJS), so this
+// works from anywhere with internet, not only on the same Wi-Fi, and needs no
+// server of our own. The laptop is the "room"; its id stays the same across
+// reloads so a phone's link keeps working.
+const viewers = new Set();
+let peer = null, roomId = null, phoneErr = '';
+const lineHistory = [];                            // finished lines, for a phone that joins late
+let liveLine = null;                           // the line still being spoken
+
+function push(ev) {
+  if (ev.t === 'final') { lineHistory.push({ src: ev.src, dst: ev.dst }); if (lineHistory.length > 100) lineHistory.shift(); }
+  else if (ev.t === 'interim') liveLine = { src: ev.src, dst: ev.dst };
+  else if (ev.t === 'done') liveLine = null;
+  else if (ev.t === 'clear') { lineHistory.length = 0; liveLine = null; }
+  for (const c of viewers) { try { c.send(ev); } catch (_) {} }
+}
+function pushInterim() {
+  push({ t: 'interim', src: interimSrc ? interimSrc.textContent : '',
+         dst: interimDst ? interimDst.textContent : '' });
+}
+
+function newRoomId() {
+  const a = 'abcdefghjkmnpqrstuvwxyz23456789';
+  let id = '';
+  const r = crypto.getRandomValues(new Uint8Array(8));
+  for (const b of r) id += a[b % a.length];
+  return id;
+}
+function startRoom(fresh) {
+  if (!window.Peer) { phoneErr = 'Fitur HP butuh internet (library tidak termuat).'; renderPhonePanel(); return; }
+  try { roomId = fresh ? null : localStorage.getItem('room'); } catch (_) {}
+  if (!roomId) { roomId = newRoomId(); try { localStorage.setItem('room', roomId); } catch (_) {} }
+  if (peer) peer.destroy();
+  peer = new Peer('livetr-' + roomId);
+  peer.on('open', () => { phoneErr = ''; renderPhonePanel(); });
+  peer.on('connection', c => {
+    c.on('open', () => {
+      viewers.add(c);
+      c.send({ t: 'snapshot', finals: lineHistory, interim: liveLine });
+      updateCount();
+    });
+    const gone = () => { viewers.delete(c); updateCount(); };
+    c.on('close', gone);
+    c.on('error', gone);
+  });
+  peer.on('disconnected', () => { setTimeout(() => { if (peer && !peer.destroyed) peer.reconnect(); }, 2000); });
+  peer.on('error', e => {
+    if (e.type === 'unavailable-id') { startRoom(true); return; }   // e.g. app open in another tab
+    if (e.type === 'network' || e.type === 'server-error' || e.type === 'socket-error') {
+      phoneErr = 'Tidak bisa menyambung ke layanan HP. Cek internet; mencoba lagi…';
+      renderPhonePanel();
+      setTimeout(() => startRoom(false), 5000);
+    }
+  });
+}
+function updateCount() {
+  const n = viewers.size;
+  $('phoneCount').textContent = n ? String(n) : '';
+  $('phoneBtn').title = n ? n + ' HP sedang melihat' : 'Tampilkan terjemahan di HP';
+}
+
+const phonePanel = $('phonePanel'), phoneBody = $('phoneBody');
+function phoneLink() {
+  const u = new URL('hp.html', location.href);
+  u.hash = roomId;
+  return u.href;
+}
+function renderPhonePanel() {
+  if (phoneErr) { phoneBody.textContent = phoneErr; return; }
+  if (!peer || !peer.open) { phoneBody.textContent = 'Menyiapkan…'; return; }
+  const local = ['localhost', '127.0.0.1'].includes(location.hostname);
+  phoneBody.innerHTML = '<div id="qr"></div><div id="phoneUrl"></div><ol>' +
+    '<li>Scan QR ini dengan kamera HP. HP tidak perlu di Wi-Fi yang sama, cukup ada internet.</li>' +
+    '<li>Di HP, ketuk <b>Nyalakan suara</b> kalau mau terjemahannya dibacakan.</li>' +
+    '<li>Link ini tetap sama setiap kali aplikasi dibuka. <a href="#" id="newRoom">Buat link baru</a> kalau ingin memutus semua HP lama.</li></ol>' +
+    (local ? '<p style="color:var(--live)">Aplikasi sedang dibuka dari laptop (localhost), jadi link ini tidak bisa dibuka di HP. Buka aplikasinya dari alamat web-nya.</p>' : '');
+  $('phoneUrl').textContent = phoneLink();
+  $('newRoom').onclick = e => {
+    e.preventDefault();
+    for (const c of viewers) c.close();
+    viewers.clear(); updateCount();
+    startRoom(true);
+  };
+  if (window.qrcode) {
+    const q = qrcode(0, 'M');
+    q.addData(phoneLink());
+    q.make();
+    $('qr').innerHTML = q.createSvgTag({ cellSize: 4, margin: 0, scalable: true });
+  } else {
+    $('qr').remove();
+  }
+}
+$('phoneBtn').onclick = e => {
+  e.stopPropagation();
+  phonePanel.classList.toggle('open');
+  if (phonePanel.classList.contains('open')) renderPhonePanel();
+};
+document.addEventListener('click', e => {
+  if (!phonePanel.contains(e.target)) phonePanel.classList.remove('open');
+});
+startRoom(false);
+
+// ---------- voice output ----------
+const speakBox = $('speak'), headBox = $('head'), directBox = $('direct');
+
+// "Suara langsung": speak the translation while the person is still talking.
+// The live translation keeps changing, so we only speak words that stayed the
+// same across two updates in a row, and never the newest word.
+let spoken = [], prevHyp = [];
+const normWord = w => w.toLowerCase().replace(/[^\p{L}\p{N}']/gu, '');
+const splitWords = t => t.split(/\s+/).filter(Boolean);
+function commonPrefix(a, b) {
+  let i = 0;
+  while (i < a.length && i < b.length && normWord(a[i]) === normWord(b[i])) i++;
+  return i;
+}
+function streamSpeak(t) {
+  if (!directBox.checked) return;
+  const words = splitWords(t);
+  const stable = Math.min(commonPrefix(words, prevHyp), words.length - 1);
+  prevHyp = words;
+  const from = resumeIndex(words, spoken);
+  if (stable - from >= 2) {
+    const chunk = words.slice(from, stable);
+    spoken = spoken.concat(chunk);
+    speak(chunk.join(' '));
+  }
+}
+// When the sentence is finished, speak whatever part of it has not been said yet.
+function speakRest(t, already) {
+  const words = splitWords(t);
+  speak(words.slice(resumeIndex(words, already)).join(' '));
+}
+// Where to continue speaking in `words`, given the words already said. English
+// word order can shift as the sentence grows ("project budget" -> "budget for
+// this project"), so match by word rather than by position: continue after the
+// last word that was already said, looking only a few words past that point.
+function resumeIndex(words, said) {
+  const left = new Map();
+  for (const w of said) { const n = normWord(w); left.set(n, (left.get(n) || 0) + 1); }
+  let last = 0;
+  const limit = Math.min(words.length, said.length + 3);
+  for (let i = 0; i < limit; i++) {
+    const n = normWord(words[i]);
+    if (left.get(n) > 0) { left.set(n, left.get(n) - 1); last = i + 1; }
+  }
+  return last;
+}
+const hasTTS = 'speechSynthesis' in window;
+let ttsBusy = false;          // true while the mic is paused so it does not hear the spoken translation
+let ttsPending = [];          // text waiting to be spoken
+let ttsCurrent = null;        // utterance being spoken (kept referenced so Chrome reports its end)
+let ttsWatch = null;
+
+for (const [box, key] of [[speakBox, 'speak'], [headBox, 'head'], [directBox, 'direct']]) {
+  try { const v = localStorage.getItem(key); if (v !== null) box.checked = v === '1'; } catch (_) {}
+  box.addEventListener('change', () => {
+    try { localStorage.setItem(key, box.checked ? '1' : '0'); } catch (_) {}
+    if (box === speakBox && !box.checked) stopSpeaking();
+  });
+}
+if (hasTTS) speechSynthesis.getVoices();      // voices load asynchronously; ask early
+
+function pickVoice(lang) {
+  const all = speechSynthesis.getVoices()
+    .filter(v => v.lang.replace('_', '-').toLowerCase().startsWith(lang));
+  // Voices built into the computer only: Chrome's online "Google ..." voices are known to stall.
+  const localOnly = all.filter(v => v.localService);
+  const vs = localOnly.length ? localOnly : all;
+  const want = lang === 'en' ? ['Samantha', 'Alex'] : ['Damayanti'];
+  for (const n of want) { const v = vs.find(v => v.name.startsWith(n)); if (v) return v; }
+  return vs.find(v => v.lang.replace('_', '-') === LANGS[lang].code) || vs[0] || null;
+}
+
+function speak(text) {
+  if (!text) return;
+  push({ t: 'say', text, lang: LANGS[dst].code });   // phones speak it even if the laptop doesn't
+  if (!hasTTS || !speakBox.checked || !listening) return;
+  ttsPending.push(text);
+  if (!headBox.checked && !directBox.checked) pauseMic();   // direct mode must keep listening
+  if (!ttsCurrent) speakNext();
+}
+
+function speakNext() {
+  clearTimeout(ttsWatch);
+  ttsCurrent = null;
+  if (!ttsPending.length) { resumeMic(); return; }
+  // Everything that piled up while the last piece was playing goes out as one
+  // utterance: it sounds smoother and lets the voice catch up with the speaker.
+  const backlog = ttsPending.length;
+  const text = ttsPending.join(' ');
+  ttsPending = [];
+  const u = new SpeechSynthesisUtterance(text);
+  u.lang = LANGS[dst].code;
+  const v = pickVoice(dst);
+  if (v) u.voice = v;
+  u.rate = Math.min(1.7, 1.1 + 0.12 * (backlog - 1));
+  const finish = () => { if (ttsCurrent === u) speakNext(); };
+  u.onend = finish;
+  u.onerror = finish;
+  ttsCurrent = u;
+  if (speechSynthesis.paused) speechSynthesis.resume();
+  speechSynthesis.speak(u);
+  // Chrome sometimes never reports the end of an utterance; don't let that block the queue.
+  ttsWatch = setTimeout(() => {
+    if (ttsCurrent !== u) return;
+    ttsCurrent = null;
+    speechSynthesis.cancel();
+    speakNext();
+  }, 3000 + text.length * 110);
+}
+
+function pauseMic() {
+  if (ttsBusy) return;
+  ttsBusy = true;
+  if (rec) { try { rec.abort(); } catch (_) {} }
+  if (listening) setStatus('Membacakan terjemahan… mikrofon dijeda sebentar supaya tidak mendengar suaranya sendiri.');
+}
+
+function resumeMic() {
+  if (!ttsBusy) return;
+  ttsBusy = false;
+  if (listening) setTimeout(() => { if (listening && !ttsBusy) startRec(); }, 150);
+}
+
+function stopSpeaking() {
+  clearTimeout(ttsWatch);
+  ttsPending = [];
+  ttsCurrent = null;
+  if (hasTTS) speechSynthesis.cancel();
+  spoken = []; prevHyp = [];
+  resumeMic();
+}
+
+// ---------- speech recognition ----------
+let SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+let recActive = false;        // a recognition session is running
+let recSince = 0;             // when a session was last started or ended
+let lastResult = 0;           // when Chrome last returned any text
+let speechOn = false;         // Chrome says it is hearing speech
+let interimAt = 0;            // when the phrase in progress last changed
+let watchTimer = null;
+
+const listenMsg = () => 'Mendengarkan… bicara dalam ' + LANGS[src].name + '.' +
+  (directBox.checked && speakBox.checked ? ' Suara langsung aktif — pakai headphone supaya mikrofon tidak menangkap suara terjemahan.' : '');
+
+// A phrase still shown as "in progress" when a session ends would stay orange
+// forever and never be spoken to the end; finish it ourselves.
+function flushInterim() {
+  const t = interimSrc && interimSrc.textContent.trim();
+  if (t) commitFinal(t);
+}
+
+function startRec() {
+  if (recActive || !listening) return;
+  const r = new SR();
+  rec = r;
+  r.lang = LANGS[src].code;
+  r.continuous = true;
+  r.interimResults = true;
+
+  r.onstart = () => {
+    if (rec !== r) return;
+    recActive = true;
+    recSince = lastResult = Date.now();
+    setStatus(listenMsg());
+  };
+  r.onspeechstart = () => { if (rec === r) { speechOn = true; lastResult = Date.now(); } };
+  r.onspeechend = () => { if (rec === r) speechOn = false; };
+  r.onresult = e => {
+    if (rec !== r || ttsBusy) return;          // ttsBusy: ignore the app's own voice
+    lastResult = Date.now();
+    let interim = '';
+    for (let i = e.resultIndex; i < e.results.length; i++) {
+      const txt = e.results[i][0].transcript.trim();
+      if (!txt) continue;
+      if (e.results[i].isFinal) commitFinal(txt);
+      else interim += (interim ? ' ' : '') + txt;
+    }
+    if (interim) {
+      if (!interimSrc || interimSrc.textContent !== interim) interimAt = Date.now();
+      showInterim(interim);
+    }
+  };
+  r.onerror = e => {
+    if (rec !== r || e.error === 'no-speech' || e.error === 'aborted') return;
+    const msgs = {
+      'not-allowed': 'Akses mikrofon ditolak. Izinkan mikrofon untuk halaman ini di Chrome (ikon gembok di address bar).',
+      'service-not-allowed': 'Layanan pengenalan suara tidak diizinkan di browser ini. Pakai Google Chrome.',
+      'audio-capture': 'Mikrofon tidak ditemukan.',
+      'network': 'Pengenalan suara butuh internet. Cek koneksi; aplikasi akan mencoba lagi sendiri.',
+    };
+    setStatus(msgs[e.error] || 'Error pengenalan suara: ' + e.error, true);
+    if (e.error !== 'network') stop();
+  };
+  r.onend = () => {
+    if (rec !== r) return;
+    recActive = false;
+    speechOn = false;
+    recSince = Date.now();
+    flushInterim();
+    // Chrome ends the session after silence; keep going until the user stops.
+    if (listening && !ttsBusy) setTimeout(startRec, 200);
+  };
+  recSince = Date.now();
+  try { r.start(); } catch (_) { /* the watchdog below retries */ }
+}
+
+// Chrome's recognition can stop silently or go deaf mid-session. Check once a
+// second and repair it, so the user never has to press Stop/Start.
+function watchRec() {
+  if (!listening || ttsBusy) return;
+  const now = Date.now();
+  if (!recActive) {                            // session died without restarting
+    if (now - recSince > 2000) startRec();
+    return;
+  }
+  const stuckPhrase = interimSrc && now - interimAt > 3500;       // Chrome never finalised it
+  const deaf = speechOn && now - lastResult > 8000;               // hearing speech, returning nothing
+  if (stuckPhrase || deaf) restartRec();
+}
+
+function restartRec() {
+  const r = rec;
+  try { r.abort(); } catch (_) {}
+  // abort() normally fires onend, which flushes the phrase and restarts. If it doesn't:
+  setTimeout(() => {
+    if (rec !== r || !recActive) return;
+    rec = null; recActive = false; speechOn = false;
+    flushInterim();
+    startRec();
+  }, 1200);
+}
+
+function start() {
+  if (!SR) {
+    setStatus('Browser ini tidak mendukung pengenalan suara. Buka halaman ini di Google Chrome.', true);
+    return;
+  }
+  listening = true;
+  micBtn.textContent = '■ Berhenti';
+  micBtn.classList.add('on');
+  startRec();
+  clearInterval(watchTimer);
+  watchTimer = setInterval(watchRec, 1000);
+}
+function stop() {
+  flushInterim();                              // keep what was said, on screen
+  listening = false;
+  clearInterval(watchTimer);
+  micBtn.textContent = '● Mulai bicara';
+  micBtn.classList.remove('on');
+  stopSpeaking();
+  const r = rec;
+  rec = null; recActive = false; speechOn = false;
+  if (r) { try { r.abort(); } catch (_) {} }
+  if (!statusEl.classList.contains('err')) setStatus('Berhenti.');
+}
+
+// ---------- controls ----------
+micBtn.onclick = () => listening ? stop() : start();
+
+$('swap').onclick = () => {
+  const was = listening;
+  if (was) stop();
+  [src, dst] = [dst, src];
+  $('dirLabel').textContent = LANGS[src].short + ' → ' + LANGS[dst].short;
+  $('srcTitle').textContent = LANGS[src].name + ' (yang kamu ucapkan)';
+  $('dstTitle').textContent = LANGS[dst].name + ' (terjemahan)';
+  ensureLocal();
+  if (was) start(); else setStatus('Arah diganti: ' + LANGS[src].short + ' → ' + LANGS[dst].short + '.');
+};
+
+$('clear').onclick = () => {
+  srcBox.textContent = ''; dstBox.textContent = '';
+  interimSrc = interimDst = null;
+  spoken = []; prevHyp = [];
+  push({ t: 'clear' });
+};
+
+$('copy').onclick = async () => {
+  const text = [...dstBox.querySelectorAll('p:not(.empty)')].map(p => p.textContent).join('\n');
+  if (!text) return setStatus('Belum ada terjemahan untuk disalin.');
+  try { await navigator.clipboard.writeText(text); setStatus('Terjemahan disalin.'); }
+  catch (_) { setStatus('Gagal menyalin.', true); }
+};
+
+if (!SR) setStatus('Browser ini tidak mendukung pengenalan suara. Buka halaman ini di Google Chrome.', true);
+</script>
+</body>
+</html>

@@ -1,0 +1,240 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#161614">
+<title>Terjemahan Live</title>
+<style>
+  :root {
+    --bg: #f5f4f0; --panel: #ffffff; --ink: #1c1b19; --muted: #77736b;
+    --line: #e2dfd8; --accent: #1f6f5c; --accent-ink: #ffffff; --live: #c2410c; --bad: #b91c1c;
+    --size: 26px;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #161614; --panel: #201f1d; --ink: #f0eee9; --muted: #9a958b;
+      --line: #34322e; --accent: #4fb89d; --accent-ink: #10231e; --live: #fb923c; --bad: #f87171;
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    margin: 0; background: var(--bg); color: var(--ink);
+    font: 16px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    display: flex; flex-direction: column;
+  }
+  header {
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+    padding: calc(10px + env(safe-area-inset-top)) 16px 10px;
+    border-bottom: 1px solid var(--line); background: var(--bg);
+  }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--muted); flex: none; }
+  .dot.on { background: var(--accent); }
+  .dot.off { background: var(--bad); }
+  #conn { font-size: 13px; color: var(--muted); flex: 1; min-width: 90px; }
+  button {
+    font: inherit; font-size: 14px; border: 1px solid var(--line); background: var(--panel);
+    color: var(--ink); padding: 8px 12px; border-radius: 8px; min-height: 40px;
+  }
+  #voice { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 600; }
+  #voice.on { background: var(--panel); color: var(--ink); border-color: var(--line); }
+  main { flex: 1; overflow-y: auto; padding: 16px 16px calc(24px + env(safe-area-inset-bottom)); }
+  .line { margin: 0 0 18px; }
+  .dst { font-size: var(--size); line-height: 1.3; font-weight: 500; }
+  .src { font-size: calc(var(--size) * .6); color: var(--muted); margin-top: 2px; }
+  body.nosrc .src { display: none; }
+  .line.live .dst { color: var(--live); }
+  .empty { color: var(--muted); font-size: 17px; }
+  #jump {
+    position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(16px + env(safe-area-inset-bottom));
+    display: none; background: var(--ink); color: var(--bg); border: 0; border-radius: 99px; padding: 8px 16px;
+  }
+  #jump.show { display: block; }
+</style>
+</head>
+<body>
+<header>
+  <span class="dot" id="dot"></span>
+  <span id="conn">Menyambung…</span>
+  <button id="smaller" aria-label="Perkecil teks">A−</button>
+  <button id="bigger" aria-label="Perbesar teks">A+</button>
+  <button id="srcBtn">Teks asli</button>
+  <button id="voice">🔊 Nyalakan suara</button>
+</header>
+<main id="list"><p class="empty">Menunggu laptop… Terjemahan muncul di sini begitu ada yang bicara.</p></main>
+<button id="jump">↓ Terbaru</button>
+
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const list = $('list');
+let liveEl = null;
+let follow = true;                 // keep scrolled to the newest line unless the user scrolls up
+
+// ---------- preferences (per phone) ----------
+const pref = (k, d) => { try { const v = localStorage.getItem(k); return v === null ? d : v; } catch (_) { return d; } };
+const setPref = (k, v) => { try { localStorage.setItem(k, v); } catch (_) {} };
+let size = +pref('size', 26);
+const applySize = () => document.documentElement.style.setProperty('--size', size + 'px');
+applySize();
+$('smaller').onclick = () => { size = Math.max(16, size - 3); applySize(); setPref('size', size); };
+$('bigger').onclick = () => { size = Math.min(56, size + 3); applySize(); setPref('size', size); };
+if (pref('nosrc', '') === '1') document.body.classList.add('nosrc');
+$('srcBtn').onclick = () => {
+  document.body.classList.toggle('nosrc');
+  setPref('nosrc', document.body.classList.contains('nosrc') ? '1' : '');
+};
+
+// ---------- rendering ----------
+function makeLine(src, dst, live) {
+  const d = document.createElement('div');
+  d.className = 'line' + (live ? ' live' : '');
+  d.innerHTML = '<div class="dst"></div><div class="src"></div>';
+  d.firstChild.textContent = dst || '…';
+  d.lastChild.textContent = src || '';
+  return d;
+}
+function clearEmpty() { list.querySelectorAll('.empty').forEach(e => e.remove()); }
+function scrollEnd() { if (follow) list.scrollTop = list.scrollHeight; }
+function setLive(it) {
+  if (!it || !(it.src || it.dst)) { if (liveEl) liveEl.remove(); liveEl = null; return; }
+  clearEmpty();
+  if (!liveEl) { liveEl = makeLine('', '', true); list.appendChild(liveEl); }
+  liveEl.firstChild.textContent = it.dst || '…';
+  liveEl.lastChild.textContent = it.src || '';
+  list.appendChild(liveEl);       // always the last line
+  scrollEnd();
+}
+function addFinal(it) {
+  clearEmpty();
+  const el = makeLine(it.src, it.dst, false);
+  if (liveEl) list.insertBefore(el, liveEl); else list.appendChild(el);
+  const lines = list.querySelectorAll('.line:not(.live)');
+  for (let i = 0; i < lines.length - 150; i++) lines[i].remove();
+  scrollEnd();
+}
+list.addEventListener('scroll', () => {
+  follow = list.scrollHeight - list.scrollTop - list.clientHeight < 60;
+  $('jump').classList.toggle('show', !follow);
+});
+$('jump').onclick = () => { follow = true; scrollEnd(); $('jump').classList.remove('show'); };
+
+// ---------- voice ----------
+// Phones only allow speech after a tap, so the voice starts off.
+const hasTTS = 'speechSynthesis' in window;
+let voiceOn = false, ttsPending = [], ttsCurrent = null, ttsWatch = null;
+function pickVoice(lang) {
+  const base = lang.slice(0, 2).toLowerCase();
+  const all = speechSynthesis.getVoices().filter(v => v.lang.replace('_', '-').toLowerCase().startsWith(base));
+  const local = all.filter(v => v.localService);
+  const vs = local.length ? local : all;
+  return vs.find(v => v.lang.replace('_', '-') === lang) || vs[0] || null;
+}
+function say(text, lang) {
+  if (!voiceOn || !text) return;
+  ttsPending.push({ text, lang });
+  if (!ttsCurrent) sayNext();
+}
+function sayNext() {
+  clearTimeout(ttsWatch);
+  ttsCurrent = null;
+  if (!ttsPending.length) return;
+  const backlog = ttsPending.length;
+  const lang = ttsPending[ttsPending.length - 1].lang;
+  const text = ttsPending.map(p => p.text).join(' ');   // catch up in one go
+  ttsPending = [];
+  const u = new SpeechSynthesisUtterance(text);
+  u.lang = lang;
+  const v = pickVoice(lang);
+  if (v) u.voice = v;
+  u.rate = Math.min(1.7, 1.1 + 0.12 * (backlog - 1));
+  const done = () => { if (ttsCurrent === u) sayNext(); };
+  u.onend = done; u.onerror = done;
+  ttsCurrent = u;
+  speechSynthesis.speak(u);
+  ttsWatch = setTimeout(() => { if (ttsCurrent === u) { ttsCurrent = null; speechSynthesis.cancel(); sayNext(); } },
+    3000 + text.length * 110);
+}
+$('voice').onclick = () => {
+  if (!hasTTS) { $('voice').textContent = 'Suara tidak didukung'; return; }
+  voiceOn = !voiceOn;
+  $('voice').classList.toggle('on', voiceOn);
+  $('voice').textContent = voiceOn ? '🔇 Matikan suara' : '🔊 Nyalakan suara';
+  if (voiceOn) {
+    speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance('');     // unlocks speech on iPhone
+    speechSynthesis.speak(u);
+  } else {
+    ttsPending = []; ttsCurrent = null; clearTimeout(ttsWatch); speechSynthesis.cancel();
+  }
+};
+if (hasTTS) speechSynthesis.getVoices();
+
+// ---------- live connection ----------
+// Peer-to-peer link to the laptop (WebRTC via PeerJS). The room id is in the
+// link after "#", e.g. hp.html#abcd2345, so it works from any network.
+const room = decodeURIComponent(location.hash.slice(1)).trim().toLowerCase();
+let peer = null, conn = null, retry = null, lastMsg = 0;
+function setConn(state, text) {
+  $('dot').className = 'dot ' + state;
+  $('conn').textContent = text;
+}
+function later(ms) { clearTimeout(retry); retry = setTimeout(connect, ms); }
+function connect() {
+  clearTimeout(retry);
+  if (!room) {
+    setConn('off', 'Link tidak lengkap');
+    list.innerHTML = '<p class="empty">Buka halaman ini lewat QR atau link dari tombol 📱 Lihat di HP di laptop.</p>';
+    return;
+  }
+  if (!window.Peer) { setConn('off', 'Butuh internet'); later(5000); return; }
+  if (conn) { try { conn.close(); } catch (_) {} conn = null; }
+  if (!peer || peer.destroyed) {
+    peer = new Peer();
+    peer.on('error', e => {
+      if (e.type === 'peer-unavailable') setConn('off', 'Laptop belum siap — buka aplikasinya di laptop. Mencoba lagi…');
+      else setConn('off', 'Terputus — mencoba lagi…');
+      later(4000);
+    });
+    peer.on('disconnected', () => { if (!peer.destroyed) peer.reconnect(); });
+    peer.on('open', () => openLink());
+    setConn('', 'Menyambung…');
+    return;
+  }
+  if (peer.open) openLink(); else later(1000);
+}
+function openLink() {
+  // Plain JSON text: PeerJS's default binary packing dropped some short messages in testing.
+  const c = peer.connect('livetr-' + room, { reliable: true, serialization: 'json' });
+  conn = c;
+  const timeout = setTimeout(() => { if (conn === c && !c.open) { setConn('off', 'Laptop tidak menjawab — mencoba lagi…'); later(1000); } }, 10000);
+  c.on('open', () => { clearTimeout(timeout); lastMsg = Date.now(); setConn('on', 'Tersambung ke laptop'); });
+  c.on('data', handle);
+  c.on('close', () => { if (conn === c) { setConn('off', 'Terputus — mencoba lagi…'); later(2000); } });
+  c.on('error', () => { if (conn === c) later(2000); });
+}
+function handle(ev) {
+    lastMsg = Date.now();
+    if (!ev || typeof ev !== 'object') return;
+    if (ev.t === 'snapshot') {
+      list.textContent = ''; liveEl = null;
+      (ev.finals || []).forEach(addFinal);
+      setLive(ev.interim);
+      if (!list.children.length) list.innerHTML = '<p class="empty">Tersambung. Terjemahan muncul di sini begitu ada yang bicara.</p>';
+      follow = true; scrollEnd();
+    } else if (ev.t === 'interim') setLive(ev);
+    else if (ev.t === 'final') addFinal(ev);
+    else if (ev.t === 'done') setLive(null);
+    else if (ev.t === 'clear') { list.innerHTML = '<p class="empty">Layar dihapus dari laptop.</p>'; liveEl = null; }
+    else if (ev.t === 'say') say(String(ev.text || ''), ev.lang || 'en-US');
+}
+connect();
+// After the phone sleeps, the link often dies without telling us; reconnect when it wakes.
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && !(conn && conn.open)) connect();
+});
+window.addEventListener('hashchange', () => location.reload());
+</script>
+</body>
+</html>
